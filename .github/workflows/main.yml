@@ -1,118 +1,93 @@
-name: Ubuntu VPS with Tailscale
+name: Node App Runner
+
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '0 */6 * * *'
+
 jobs:
-  vps:
+  run-node:
+    strategy:
+      fail-fast: false          # one instance crashing doesn't kill the other 19
+      matrix:
+        instance: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     runs-on: ubuntu-latest
+    container:
+      image: alpine:3.20        # the "20 alpine shells"
     timeout-minutes: 360
-    
+
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-      
-      - name: Setup Ubuntu
+      - name: Install base packages (apt -> apk)
         run: |
-          echo "🚀 Starting Ubuntu VPS..."
-          sudo apt-get update
-          sudo apt-get install -y curl wget git vim nano htop tmux python3 python3-pip openssh-server net-tools iputils-ping neofetch
+          apk update
+          apk upgrade --no-cache
+          apk add --no-cache bash curl git nodejs npm build-base python3
 
-      - name: Free Up Memory
+      - name: Install nvm
         run: |
-          echo "🧹 Freeing up memory..."
-          sudo apt-get autoremove -y
-          sudo apt-get clean
-          sudo rm -rf /var/lib/apt/lists/*
-          sudo sync && sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'
-          free -h
-          df -h
-          echo "✅ Memory freed!"
+          curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash
+          export NVM_DIR="$HOME/.nvm"
+          [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+          nvm --version
 
-      - name: Optimize Network (Speed Boost)
+      - name: Clone, install, run (auto-restart on crash)
         run: |
-          echo "⚡ Applying network optimizations..."
-          sudo sysctl -w net.core.rmem_max=134217728
-          sudo sysctl -w net.core.wmem_max=134217728
-          sudo sysctl -w net.ipv4.tcp_rmem="4096 87380 134217728"
-          sudo sysctl -w net.ipv4.tcp_wmem="4096 65536 134217728"
-          sudo sysctl -w net.core.netdev_max_backlog=250000
-          sudo sysctl -w net.ipv4.tcp_window_scaling=1
-          sudo sysctl -w net.ipv4.tcp_congestion_control=bbr
-          sudo sysctl -w net.core.default_qdisc=fq
-          sudo sysctl -w net.ipv4.tcp_fastopen=3
-          echo "✅ Network optimized!"
+          export NVM_DIR="$HOME/.nvm"
+          [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
 
-      - name: Install Node.js
-        run: |
-          echo "📦 Installing Node.js..."
-          curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
-          sudo apt-get install -y nodejs
-          echo "✅ Node.js installed!"
-          node -v
-          npm -v
+          echo "Node: $(node --version) | npm: $(npm --version)"
+          echo "=== Instance ${{ matrix.instance }} / 20 ==="
 
-      - name: Install Python Packages
-        run: |
-          echo "🐍 Installing Python aiohttp..."
-          pip3 install aiohttp --break-system-packages || pip3 install aiohttp
-          echo "✅ Python packages installed!"
+          # ---- Clone (retry up to 3x in case of network hiccup) ----
+          if [ ! -d new2 ]; then
+            for i in 1 2 3; do
+              if git clone https://github.com/yawnerss/new2; then
+                break
+              fi
+              echo "clone failed (attempt $i), retrying in 5s..."
+              sleep 5
+            done
+          fi
+          cd new2
 
-      - name: Clone & Setup flood_of-noah
-        run: |
-          echo "📥 Cloning flood_of-noah..."
-          git clone https://github.com/benbenido025-lab/flood_of-noah
-          cd flood_of-noah
-          echo "📦 Installing npm dependencies..."
-          npm install
-          npm install hpack set-cookie-parser
-          echo "✅ Dependencies installed!"
-          echo "📋 Package list:"
-          npm list --depth=0
-      
-      - name: Install Tailscale
-        run: |
-          curl -fsSL https://tailscale.com/install.sh | sh
-          sudo tailscale up --authkey tskey-auth-kiczyMxmPm11CNTRL-wWZxz1Ng2hJyqrmgHAq7iJomN6hz2je9F --hostname="github-vps"
-          sleep 5
-          IP=$(tailscale ip -4)
-          echo "TAILSCALE_IP=$IP" >> $GITHUB_ENV
-          echo "✅ Connected to Tailscale! IP: $IP"
-      
-      - name: Setup SSH
-        run: |
-          echo "runner:ubuntuvps123" | sudo chpasswd
-          sudo sed -i 's/PasswordAuthentication no/PasswordAuthentication yes/' /etc/ssh/sshd_config
-          sudo systemctl restart ssh
+          # ---- Deadline: run for ~5h50m total ----
+          DEADLINE=$(( $(date +%s) + 21000 ))
 
-      - name: Display Connection Info
-        run: |
-          echo "══════════════════════════════════════════"
-          echo "✅ VPS READY! CONNECT VIA TAILSCALE"
-          echo "══════════════════════════════════════════"
-          echo "🔑 SSH: ssh runner@${{ env.TAILSCALE_IP }}"
-          echo "🔐 PASSWORD: ubuntuvps123"
-          echo "🌐 TAILSCALE IP: ${{ env.TAILSCALE_IP }}"
-          neofetch
-          echo "📦 INSTALLED: neofetch | hpack | set-cookie-parser | aiohttp"
-          echo "══════════════════════════════════════════"
+          while [ "$(date +%s)" -lt "$DEADLINE" ]; do
 
-      - name: Run flood_of-noah
-        run: |
-          echo "🚀 Starting flood_of-noah..."
-          cd flood_of-noah
-          node index.js &
-          echo "✅ node index.js running in background!"
-      
-      - name: Keep Alive
-        run: |
-          echo "🔄 VPS is running for 6 hours..."
-          sudo sync && sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'
-          COUNT=0
-          while true; do
-            echo "[$(date)] Heartbeat #$COUNT - VPS alive on ${{ env.TAILSCALE_IP }}"
-            if (( COUNT % 6 == 0 )); then
-              sudo sync && sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches' 2>/dev/null || true
-              echo "[$(date)] 🧹 Cache cleared - Memory: $(free -h | awk '/^Mem:/{print $3 "/" $2}')"
+            echo "=== [$(date '+%F %T')] Installing dependencies ==="
+            if ! npm install axios express set-cookie-parser socks random-useragent hpack colors@1.4.0 yargs yargs/yargs; then
+              echo "!! npm install failed — retrying in 10s"
+              sleep 10
+              continue
             fi
-            COUNT=$((COUNT + 1))
-            sleep 300
+
+            echo "=== [$(date '+%F %T')] Starting node index.js ==="
+            node index.js &
+            APP_PID=$!
+
+            # ---- Wait until app dies OR deadline is reached ----
+            while kill -0 "$APP_PID" 2>/dev/null; do
+              if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+                echo "=== Deadline reached — stopping app ==="
+                kill "$APP_PID" 2>/dev/null || true
+                break
+              fi
+              sleep 5
+            done
+
+            wait "$APP_PID" 2>/dev/null
+            EXIT_CODE=$?
+
+            REMAINING=$(( DEADLINE - $(date +%s) ))
+            if [ "$REMAINING" -le 0 ]; then
+              echo "=== Time's up — exiting loop ==="
+              break
+            fi
+
+            echo "=== [$(date '+%F %T')] node exited (code $EXIT_CODE). Restarting in 5s... ==="
+            echo "    ($REMAINING seconds remaining before deadline)"
+            sleep 5
           done
+
+          echo "=== Job finished for instance ${{ matrix.instance }} ==="
