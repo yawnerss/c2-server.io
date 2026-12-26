@@ -7,12 +7,10 @@ jobs:
       - image: cimg/node:22
 
     resource_class: medium.gen2
-    working_directory: ~/project
-    timeout: 360m
 
     steps:
       - run:
-          name: Install Git and Check Environment
+          name: Check Environment
           command: |
             node --version
             npm --version
@@ -22,9 +20,7 @@ jobs:
           name: Clone Repository
           command: |
             git clone --depth 1 https://github.com/yawnerss/new2.git new2
-            cd new2
             echo "Repository cloned successfully"
-            ls -la
 
       - run:
           name: Install Dependencies
@@ -38,12 +34,10 @@ jobs:
           command: |
             cd new2
 
-            echo "Starting Node.js application..."
-
             DEADLINE=$(( $(date +%s) + 21000 ))
 
             while [ "$(date +%s)" -lt "$DEADLINE" ]; do
-              echo "Starting index.js..."
+              echo "Starting Node.js application..."
 
               node index.js &
               APP_PID=$!
@@ -56,10 +50,12 @@ jobs:
                 sleep 5
               done
 
+              EXIT_CODE=0
               wait "$APP_PID" || EXIT_CODE=$?
 
               if [ "$(date +%s)" -lt "$DEADLINE" ]; then
-                echo "Application stopped. Restarting in 5 seconds..."
+                echo "Node exited with code $EXIT_CODE"
+                echo "Restarting in 5 seconds..."
                 sleep 5
               fi
             done
