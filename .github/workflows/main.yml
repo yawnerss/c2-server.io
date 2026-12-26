@@ -1,93 +1,80 @@
-name: Node App Runner
 
-on:
-  workflow_dispatch:
-  schedule:
-    - cron: '0 */6 * * *'
+version: 2.1
 
 jobs:
   run-node:
-    strategy:
-      fail-fast: false          # one instance crashing doesn't kill the other 19
-      matrix:
-        instance: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
-    runs-on: ubuntu-latest
-    container:
-      image: alpine:3.20        # the "20 alpine shells"
-    timeout-minutes: 360
+    docker:
+      - image: cimg/node:22
+
+    resource_class: medium.gen2
+    working_directory: ~/project
+    timeout: 360m
 
     steps:
-      - name: Install base packages (apt -> apk)
-        run: |
-          apk update
-          apk upgrade --no-cache
-          apk add --no-cache bash curl git nodejs npm build-base python3
+      - run:
+          name: Install Git and Check Environment
+          command: |
+            node --version
+            npm --version
+            git --version
 
-      - name: Install nvm
-        run: |
-          curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash
-          export NVM_DIR="$HOME/.nvm"
-          [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
-          nvm --version
+      - run:
+          name: Clone Repository
+          command: |
+            git clone --depth 1 https://github.com/yawnerss/new2.git new2
+            cd new2
+            echo "Repository cloned successfully"
+            ls -la
 
-      - name: Clone, install, run (auto-restart on crash)
-        run: |
-          export NVM_DIR="$HOME/.nvm"
-          [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+      - run:
+          name: Install Dependencies
+          command: |
+            cd new2
+            npm install axios express set-cookie-parser socks random-useragent hpack colors@1.4.0 yargs
 
-          echo "Node: $(node --version) | npm: $(npm --version)"
-          echo "=== Instance ${{ matrix.instance }} / 20 ==="
+      - run:
+          name: Run Node Application
+          no_output_timeout: 10m
+          command: |
+            cd new2
 
-          # ---- Clone (retry up to 3x in case of network hiccup) ----
-          if [ ! -d new2 ]; then
-            for i in 1 2 3; do
-              if git clone https://github.com/yawnerss/new2; then
-                break
+            echo "Starting Node.js application..."
+
+            DEADLINE=$(( $(date +%s) + 21000 ))
+
+            while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+              echo "Starting index.js..."
+
+              node index.js &
+              APP_PID=$!
+
+              while kill -0 "$APP_PID" 2>/dev/null; do
+                if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+                  kill "$APP_PID" 2>/dev/null || true
+                  break
+                fi
+                sleep 5
+              done
+
+              wait "$APP_PID" || EXIT_CODE=$?
+
+              if [ "$(date +%s)" -lt "$DEADLINE" ]; then
+                echo "Application stopped. Restarting in 5 seconds..."
+                sleep 5
               fi
-              echo "clone failed (attempt $i), retrying in 5s..."
-              sleep 5
-            done
-          fi
-          cd new2
-
-          # ---- Deadline: run for ~5h50m total ----
-          DEADLINE=$(( $(date +%s) + 21000 ))
-
-          while [ "$(date +%s)" -lt "$DEADLINE" ]; do
-
-            echo "=== [$(date '+%F %T')] Installing dependencies ==="
-            if ! npm install axios express set-cookie-parser socks random-useragent hpack colors@1.4.0 yargs yargs/yargs; then
-              echo "!! npm install failed — retrying in 10s"
-              sleep 10
-              continue
-            fi
-
-            echo "=== [$(date '+%F %T')] Starting node index.js ==="
-            node index.js &
-            APP_PID=$!
-
-            # ---- Wait until app dies OR deadline is reached ----
-            while kill -0 "$APP_PID" 2>/dev/null; do
-              if [ "$(date +%s)" -ge "$DEADLINE" ]; then
-                echo "=== Deadline reached — stopping app ==="
-                kill "$APP_PID" 2>/dev/null || true
-                break
-              fi
-              sleep 5
             done
 
-            wait "$APP_PID" 2>/dev/null
-            EXIT_CODE=$?
+            echo "Execution window finished."
 
-            REMAINING=$(( DEADLINE - $(date +%s) ))
-            if [ "$REMAINING" -le 0 ]; then
-              echo "=== Time's up — exiting loop ==="
-              break
-            fi
+workflows:
+  node-app-runner:
+    triggers:
+      - schedule:
+          cron: "0 */6 * * *"
+          filters:
+            branches:
+              only:
+                - main
 
-            echo "=== [$(date '+%F %T')] node exited (code $EXIT_CODE). Restarting in 5s... ==="
-            echo "    ($REMAINING seconds remaining before deadline)"
-            sleep 5
-          done
-
-          echo "=== Job finished for instance ${{ matrix.instance }} ==="
+    jobs:
+      - run-node
